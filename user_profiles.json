@@ -1,0 +1,31 @@
+{
+    "sita_001": {
+        "name": "Sita Sharma",
+        "phone": "+9779845536267",
+        "email": "louyak837@gmail.com",
+        "account_location": [27.7172, 85.3240],
+        "avg_amount": 850,
+        "max_usual_amount": 3000,
+        "usual_hours": [8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18],
+        "known_merchants": [
+            "bhatbhateni_superstore",
+            "daraz_nepal",
+            "ncell_topup",
+            "nepal_electricity"
+        ]
+    },
+    "ram_002": {
+        "name": "Ram Thapa",
+        "phone": "+977-9845536267",
+        "email": "louyak837@gmail.com",
+        "account_location": [27.7172, 85.3240],
+        "avg_amount": 2000,
+        "max_usual_amount": 8000,
+        "usual_hours": [10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20],
+        "known_merchants": [
+            "daraz_nepal",
+            "foodmandu",
+            "ncell_topup"
+        ]
+    }
+}
