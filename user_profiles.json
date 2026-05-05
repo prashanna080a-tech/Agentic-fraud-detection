@@ -1,8 +1,8 @@
 {
     "sita_001": {
         "name": "Sita Sharma",
-        "phone": "+9779845536267",
-        "email": "louyak837@gmail.com",
+        "phone": "+97798444553556267",
+        "email": "kushshahi2059@gmail.com",
         "account_location": [27.7172, 85.3240],
         "avg_amount": 850,
         "max_usual_amount": 3000,
@@ -12,12 +12,15 @@
             "daraz_nepal",
             "ncell_topup",
             "nepal_electricity"
+        ],
+        "known_devices": [
+            "iPhone-Safari-iOS17"
         ]
     },
     "ram_002": {
         "name": "Ram Thapa",
-        "phone": "+977-9845536267",
-        "email": "louyak837@gmail.com",
+        "phone": "+977984445555536267",
+        "email": "kushshahi2059@gmail.com",
         "account_location": [27.7172, 85.3240],
         "avg_amount": 2000,
         "max_usual_amount": 8000,
@@ -26,6 +29,9 @@
             "daraz_nepal",
             "foodmandu",
             "ncell_topup"
+        ],
+        "known_devices": [
+            "Android-Chrome-Samsung"
         ]
     }
 }

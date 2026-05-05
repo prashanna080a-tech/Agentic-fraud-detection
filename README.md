@@ -6,97 +6,87 @@
 
 ## 🎯 Overview
 
-FraudShield is a multi-agent fraud detection system that checks every transaction through three specialized ML agents, synthesizes verdicts through a context-aware orchestrator, and triggers dual-path OTP verification when fraud is suspected.
+FraudShield is a production-architecture multi-agent fraud detection system that checks every transaction through **5 specialized ML agents**, synthesizes verdicts through a **context-aware orchestrator**, and triggers **dual-path OTP verification** when fraud is suspected.
 
-**The core scenario it solves:**
-> Sita's account shows a NRs 85,000 eSewa transfer to an unfamiliar merchant at 2:14 AM — unusual for her pattern of daytime grocery payments. The velocity agent flags high frequency; the geo agent detects a new device 218km away while her phone is in Kathmandu. The synthesis agent weighs these signals and decides: **BLOCK**.
+**The scenario it solves:**
+> Sita's account shows a NRs 85,000 eSewa transfer to an unfamiliar merchant at 2:14 AM. Her device is detected in Dharan while her phone is in Kathmandu. The system detects impossible travel at 3,254 km/hr, flags the account as connected to 2 known fraud accounts via shared device, and issues an immediate **BLOCK** in 31ms.
 
 ---
 
 ## 🏗️ Architecture
 
 ```
-Transaction Input
-       │
-       ▼
-┌──────────────────────────────────────────┐
-│           Message Bus (Queue)             │
-└──────┬───────────────┬───────────────────┘
-       │               │               │
-       ▼               ▼               ▼
-┌──────────┐   ┌──────────┐   ┌──────────────┐
-│ Velocity │   │   Geo    │   │   Behavior   │
-│  Agent   │   │  Agent   │   │    Agent     │
-│          │   │          │   │              │
-│ • Redis  │   │Haversine │   │Isolation     │
-│ counters │   │distance  │   │Forest + Rules│
-│ • Daily  │   │• Impossible   • Amount     │
-│   spend  │   │  travel  │   │• Hour       │
-│ • Hour   │   │  detect  │   │• Merchant   │
-└────┬─────┘   └────┬─────┘   └──────┬───────┘
-     │              │                │
-     └──────────────┴────────────────┘
-                    │
-                    ▼
-     ┌──────────────────────────────┐
-     │   Context-Aware Orchestrator  │
-     │                              │
-     │  Weights by transaction type:│
-     │  • Remittance: geo=45%       │
-     │  • POS: velocity=40%         │
-     │  • QR: behavior=45%          │
-     └──────────────┬───────────────┘
-                    │
-          ┌─────────┴──────────┐
-          │                    │
-     score≥0.75           score≥0.35
-          │                    │
-          ▼                    ▼
-      🚫 BLOCK          ⚠️ Dual OTP
-                        SMS + Email
-                             │
-                        both fail?
-                             │
-                             ▼
-                         🚫 BLOCK
+eSewa Transaction
+      │
+      ▼
+Apache Kafka (topic: "transactions")
+      │
+      ▼
+Synthesis Orchestrator
+      │
+      ├──────────────────────────────────────────┐
+      │           │           │          │        │
+      ▼           ▼           ▼          ▼        ▼
+  Velocity      Geo       Behavior    Graph     LSTM
+   Agent       Agent       Agent      Agent     Agent
+  (Redis)   (Haversine) (Isolation   (GCN +   (PyTorch
+                          Forest)    Neo4j)    seq[5])
+      │           │           │          │        │
+      └───────────────────────────────────────────┘
+                            │
+                    Weighted scoring
+                    (type-aware weights)
+                            │
+              ┌─────────────┼─────────────┐
+              ▼             ▼             ▼
+           BLOCK           OTP           PASS
+                      SMS + Email
+                      dual-path
 ```
 
 ---
 
-## 🤖 Agents
+## 🤖 Five Specialized Agents
 
-### 1. Velocity Agent
-Tracks transaction frequency and daily spend using **Redis** counters with automatic expiry.
-- Frequency: transactions per 5-minute window
-- Daily spend: rolling 24-hour total
-- Off-hours detection: midnight–5 AM flagged
+### 1. Velocity Agent (`agents/velocity_agent.py`)
+- Redis `INCR` with `EXPIRE` for sliding-window transaction counting
+- Tracks: frequency per 5 minutes, daily spend, off-hours (midnight–5 AM)
+- Also stores `last_location`, `last_timestamp`, `last_device` in Redis for geo agent
 
-### 2. Geo Agent
-Detects impossible travel using the **Haversine formula** on real GPS coordinates.
-- 0–10km → score 0.1 (same area, normal)
-- 10–50km → score 0.3 (nearby, slightly unusual)
-- 50–150km → score 0.6 (different region, suspicious)
-- 150km+ → score 0.95 (impossible travel, very high risk)
+### 2. Geo Agent (`agents/geo_agent.py`)
+- **Travel speed detection** — Haversine formula + timestamp delta = km/hr
+- Sita: 218km in 4 minutes = 3,254 km/hr → impossible → score 0.98
+- Pokhara→Gorkha: 60km in 3 hours = 20 km/hr → legitimate → score 0.05
+- Device fingerprint change detection for same-area fraud
 
-### 3. Behavior Agent
-Combines **Isolation Forest** (unsupervised ML anomaly detection) with rule-based checks.
-- Trained on 200 synthetic normal transactions per user
-- Checks amount vs historical average
-- Validates transaction hour against user's usual pattern
-- Verifies merchant against known merchant list
-- **Cold-start handling**: new users compared against population averages
+### 3. Behavior Agent (`agents/behavior_agent.py`)
+- **Isolation Forest** (scikit-learn) trained on 200 synthetic normal transactions per user
+- Rule checks: amount vs avg, hour vs usual window, merchant familiarity, device familiarity
+- **Cold-start handling**: new users compared against population averages (NRs 2,000, 7AM–10PM)
+
+### 4. Graph Agent (`neo4j_graph_agent.py`)
+- **Neo4j** live graph database — Account, Device, Merchant nodes + edges
+- Cypher query traverses shared device/merchant connections to find fraud ring members
+- Real-time graph update: every transaction adds new nodes and edges
+- GCN model (PyTorch Geometric) for deep neighborhood scoring
+
+### 5. LSTM Agent (`agents/lstm_agent.py`)
+- **PyTorch LSTM** — 2-layer, hidden dim=32, sequence length=5
+- Input: last 5 transactions as `[normalized_amount, normalized_hour, merchant_familiarity]`
+- Trained on 2,000 synthetic sequences; fraud = normal history + anomalous final transaction
+- Catches behavioral shifts that point-in-time models miss
 
 ---
 
-## 🧠 Orchestrator
+## 🧠 Synthesis Orchestrator
 
 Context-aware weighted voting — transaction type determines model weights:
 
-| Type | Velocity | Geo | Behavior |
-|------|----------|-----|----------|
-| Remittance (P2P) | 20% | 45% | 35% |
-| POS (card swipe) | 40% | 30% | 30% |
-| QR payment | 25% | 30% | 45% |
+| Type | Velocity | Geo | Behavior | Graph | LSTM |
+|------|----------|-----|----------|-------|------|
+| Remittance (P2P) | 0.10 | 0.30 | 0.20 | 0.20 | 0.20 |
+| POS (card swipe) | 0.25 | 0.25 | 0.20 | 0.10 | 0.20 |
+| QR payment | 0.30 | 0.15 | 0.20 | 0.15 | 0.20 |
 
 **Decision thresholds:**
 - Score ≥ 0.75 → 🚫 BLOCK instantly
@@ -105,30 +95,27 @@ Context-aware weighted voting — transaction type determines model weights:
 
 ---
 
-## 🔐 Security: Dual-Path OTP
+## 🔐 Dual-Path OTP Interlock
 
-Addresses SIM-swap attacks (Challenge 4):
-- **SMS OTP** → sent via Twilio to user's phone
-- **Email OTP** → sent via Gmail SMTP to user's email
-- Both must be confirmed within 5 minutes
-- If SMS is compromised (SIM-swap) → Email OTP still secure
-- If both channels fail → auto-escalate to BLOCK
+Addresses SIM-swap attacks:
+- **SMS OTP** via Twilio (Sparrow SMS in production)
+- **Email OTP** via Gmail SMTP
+- Both run in a **background thread** — API responds in ~35ms, OTP delivers seconds later
+- Both must confirm within 5 minutes
+- If either channel fails → escalate to BLOCK
 
 ---
 
-## 🎯 Key Challenges Addressed
+## 📊 Test Results
 
-**1. False positives (legitimate users blocked)**
-Three-tier decision system means borderline transactions get OTP challenged instead of blocked outright. Only score ≥ 0.75 results in an immediate block.
+| Scenario | Velocity | Geo | Behavior | Graph | LSTM | Combined | Decision | Latency |
+|----------|----------|-----|----------|-------|------|----------|----------|---------|
+| Sita fraud (remittance) | 0.49 | 0.98 | 0.76 | 0.90 | 0.68 | **0.76** | 🚫 BLOCK | 31ms |
+| Sita normal (POS) | 0.10 | 0.05 | 0.17 | 0.05 | 0.03 | **0.08** | ✅ PASS | 22ms |
+| Ram borderline (QR) | 0.10 | 0.98 | 0.59 | 0.05 | 0.08 | **0.38** | ⚠️ OTP | 39ms |
+| Pokhara→Gorkha (POS) | 0.10 | 0.05 | 0.38 | 0.05 | 0.05 | **0.14** | ✅ PASS | 26ms |
 
-**2. Context-aware synthesis**
-Orchestrator changes agent weights based on transaction type. A remittance transaction weights geo 45% because wire fraud involves location spoofing. A POS transaction weights velocity 40% because card skimmers do rapid charges.
-
-**3. Cold-start problem**
-New users with no behavioral history are compared against population averages (NRs 2,000 avg, 7 AM–10 PM hours) rather than being blocked outright.
-
-**4. SIM-swap attacks**
-Dual-path OTP requires both SMS and Email confirmation. SIM-swap compromises only the phone channel — email remains secure. Failed SMS alone does not approve the transaction.
+All results well under 800ms latency target ✅
 
 ---
 
@@ -136,39 +123,66 @@ Dual-path OTP requires both SMS and Email confirmation. SIM-swap compromises onl
 
 ### Prerequisites
 - Python 3.11+ (Anaconda)
-- Redis running on port 6379
-- Twilio account (free trial)
-- Gmail with App Password enabled
+- Redis on port 6379
+- Apache Kafka on port 9092
+- Neo4j Desktop running on port 7687
+- Twilio account + Gmail app password
 
-### Setup
+### Install dependencies
 ```bash
-git clone https://github.com/yourusername/fraud-detection
-cd fraud-detection
-pip install redis flask twilio python-dotenv haversine scikit-learn numpy
+pip install redis flask twilio python-dotenv haversine scikit-learn numpy torch torch-geometric kafka-python neo4j
 ```
 
 ### Configure credentials
-Create `.env` file:
+Create `.env` in project root (see `.env.example`):
 ```
 TWILIO_SID=your_twilio_sid
 TWILIO_TOKEN=your_twilio_token
 TWILIO_PHONE=+1xxxxxxxxxx
 EMAIL_FROM=yourgmail@gmail.com
-EMAIL_PASSWORD=your_app_password
+EMAIL_PASSWORD=your_16char_app_password
 ```
 
-### Start Redis
+### Start services (5 windows)
+
+**Window 1 — Redis:**
 ```bash
 cd E:\Redis
 redis-server
 ```
 
-### Run the API
+**Window 2 — Neo4j:**
+Open Neo4j Desktop → start FraudShield instance
+
+**Window 3 — Zookeeper:**
 ```bash
+cd E:\kafka
+.\bin\windows\zookeeper-server-start.bat .\config\zookeeper.properties
+```
+
+**Window 4 — Kafka:**
+```bash
+cd E:\kafka
+.\bin\windows\kafka-server-start.bat .\config\server.properties
+```
+
+**Window 5 — FraudShield:**
+```bash
+cd E:\fraud-detection
+set KMP_DUPLICATE_LIB_OK=TRUE
 python app.py
 ```
 
 Open browser: `http://localhost:5000`
+
+### Run via Kafka pipeline
+```bash
+# Terminal A — start consumer
+python kafka_consumer.py
+
+# Terminal B — send test transactions
+python kafka_producer.py
+```
 
 ### Test via API
 ```bash
@@ -180,20 +194,13 @@ curl -X POST http://localhost:5000/transaction \
     "merchant": "unfamiliar_merchant_xyz",
     "device_location": [26.8065, 87.2846],
     "account_location": [27.7172, 85.3240],
+    "last_transaction_location": [27.7172, 85.3240],
+    "last_transaction_timestamp": "2026-04-25T02:10:00",
     "hour": 2,
+    "device_id": "Windows-Chrome-Unknown",
     "transaction_type": "remittance"
   }'
 ```
-
----
-
-## 📊 Test Scenarios
-
-| Scenario | Amount | Hour | Type | Expected |
-|----------|--------|------|------|----------|
-| Sita fraud | NRs 85,000 | 2 AM | Remittance | 🚫 BLOCK |
-| Sita normal | NRs 548 | 4 PM | POS | ✅ PASS |
-| Ram borderline | NRs 12,000 | 9 PM | QR | ⚠️ OTP |
 
 ---
 
@@ -201,28 +208,43 @@ curl -X POST http://localhost:5000/transaction \
 
 | Tool | Purpose |
 |------|---------|
-| Python | Core language |
-| Redis | Velocity counter cache |
-| Flask | REST API + Dashboard |
-| scikit-learn | Isolation Forest anomaly detection |
-| Haversine | GPS distance calculation |
-| Twilio | SMS OTP delivery |
-| Gmail SMTP | Email OTP delivery |
+| Apache Kafka | Async transaction streaming |
+| Redis | Velocity counter cache + geo state |
+| Neo4j | Live account relationship graph |
+| PyTorch Geometric | Graph Convolutional Network (GCN) |
+| PyTorch LSTM | Transaction sequence anomaly detection |
+| scikit-learn | Isolation Forest per-user model |
+| haversine | GPS distance + travel speed |
+| Twilio | SMS OTP (Sparrow SMS in production) |
+| Gmail SMTP | Email OTP second channel |
+| Flask + Chart.js | REST API + live monitoring dashboard |
 
 ---
 
-## 📈 What I'd Add With More Time
+## 🎯 Key Challenges Addressed
 
-- **Apache Kafka** — replace Python queue with real distributed message bus
-- **Neo4j Graph Agent** — detect account linkage rings using Graph Neural Networks
-- **LSTM sequence model** — learn transaction sequences instead of point-in-time features
-- **MLflow** — experiment tracking and model versioning
-- **Docker** — containerize each agent as independent microservice
-- **Real eSewa API** — integrate with actual payment gateway webhooks
-- **Model retraining pipeline** — continuously update Isolation Forest as fraud patterns shift
+| Challenge | Solution |
+|-----------|----------|
+| False positives | 3-tier BLOCK/OTP/PASS — borderline cases challenged not blocked |
+| Context-aware synthesis | Transaction type changes agent weights (remittance vs POS vs QR) |
+| Cold-start problem | New users compared to population averages, not blocked outright |
+| SIM-swap attacks | Dual-path OTP requires both SMS + Email — SIM-swap only compromises SMS |
+
+---
+
+## 📈 Future Improvements
+
+- Replace LSTM with Transformer for longer sequence memory
+- Federated learning across eSewa, Khalti, IME Pay
+- Sparrow SMS Nepal-native gateway
+- SHAP explainability for regulatory compliance
+- MLflow experiment tracking and model versioning
+- Docker + Kubernetes for independent agent scaling
+- Neo4j cluster for production graph scaling
+- Grafana + Prometheus monitoring dashboard
 
 ---
 
 ## 👨‍💻 Author
-Prabhat Amgain
-Built for the Agentic Fraud Detection Framework Hackathon — Track B: Security & Fraud
+
+**Prabhat Amgain** — Built for the Agentic Fraud Detection Framework Hackathon, Track B: Security & Fraud
